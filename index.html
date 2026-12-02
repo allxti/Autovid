@@ -73,8 +73,8 @@
   <aside class="side">
     <h1>1. Código de animación limpia</h1>
     <p class="hint">
-      Pega HTML completo o un bloque de animación. Si defines <code class="k">window.renderAt(timeSec)</code>,
-      el exportador llamará a esa función en cada <i>frame</i> exacto; si no, avanzará el reloj interno y capturará el <i>frame</i>.
+      Pega HTML completo o un bloque de animación con <code class="k">&lt;canvas&gt;</code>.
+      Si defines <code class="k">window.renderAt(t)</code>, el exportador renderiza cada <i>frame</i> en el tiempo exacto <code class="k">t</code> mediante <code class="k">postMessage</code> sin violar el <i>sandbox</i>.
     </p>
     <textarea id="codeInput" spellcheck="false"></textarea>
 
@@ -155,7 +155,7 @@ function resize(){
 window.addEventListener('resize', resize);
 resize();
 
-// Función determinista llamada por el exportador en cada frame (timeSec en segundos)
+// Función determinista llamada en cada frame (t en segundos)
 window.renderAt = function(t){
   const w = canvas.width, h = canvas.height;
   ctx.clearRect(0,0,w,h);
@@ -184,28 +184,42 @@ window.renderAt = function(t){
   ctx.fillText('ANIMACIÓN ' + t.toFixed(1) + 's', w * 0.5, h * 0.72);
 };
 
-// Loop de vista previa normal
 let start = performance.now();
 let paused = false;
 let offset = 0;
 
-window.addEventListener('message', (ev) => {
-  if(!ev.data) return;
-  if(ev.data.type === 'seek'){
-    offset = ev.data.t;
+window.addEventListener('message', async (ev) => {
+  const data = ev.data;
+  if(!data) return;
+
+  if(data.type === 'seek'){
+    offset = data.t;
     start = performance.now();
     window.renderAt(offset);
-  } else if(ev.data.type === 'pause'){
+  } else if(data.type === 'pause'){
     if(!paused){ offset += (performance.now() - start) / 1000; paused = true; }
-  } else if(ev.data.type === 'play'){
+  } else if(data.type === 'play'){
     if(paused){ start = performance.now(); paused = false; }
+  } else if(data.type === 'renderFrame'){
+    if(typeof window.renderAt === 'function'){
+      window.renderAt(data.t);
+    }
+    const innerCanvas = document.querySelector('canvas');
+    if(innerCanvas && typeof createImageBitmap === 'function'){
+      const bitmap = await createImageBitmap(innerCanvas);
+      parent.postMessage({ type: 'frameCaptured', bitmap }, '*', [bitmap]);
+    } else {
+      parent.postMessage({ type: 'frameCaptured', bitmap: null }, '*');
+    }
   }
 });
 
 function tick(now){
   const cur = paused ? offset : offset + (now - start) / 1000;
-  window.renderAt(cur);
-  parent.postMessage({ type: 'time', t: cur }, '*');
+  if(!paused){
+    window.renderAt(cur);
+    parent.postMessage({ type: 'time', t: cur }, '*');
+  }
   requestAnimationFrame(tick);
 }
 window.renderAt(0);
@@ -315,26 +329,45 @@ scrub.addEventListener('input', () => {
 });
 endInp.addEventListener('change', () => updateTimeUI(currentT));
 
-/* Dibuja el frame actual del iframe sobre un canvas targetW x targetH */
+/* Solicita el frame al iframe por postMessage sin leer propiedades cross-origin */
 async function seekAndCapture(timeSec, capCanvas, capCtx){
   const win = animFrame.contentWindow;
-  if(win && typeof win.renderAt === 'function'){
-    win.renderAt(timeSec);
-  } else if(win){
-    win.postMessage({ type: 'seek', t: timeSec }, '*');
+  if(!win){
+    capCtx.fillStyle = '#05060a';
+    capCtx.fillRect(0, 0, capCanvas.width, capCanvas.height);
+    return;
   }
-  await new Promise(r => requestAnimationFrame(r));
+
+  const bitmap = await new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if(!settled){
+        settled = true;
+        window.removeEventListener('message', onMsg);
+        resolve(null);
+      }
+    }, 250);
+
+    function onMsg(ev){
+      if(ev.source === win && ev.data && ev.data.type === 'frameCaptured'){
+        if(!settled){
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          resolve(ev.data.bitmap || null);
+        }
+      }
+    }
+
+    window.addEventListener('message', onMsg);
+    win.postMessage({ type: 'renderFrame', t: timeSec }, '*');
+  });
 
   capCtx.clearRect(0, 0, capCanvas.width, capCanvas.height);
-  if(win && typeof win.renderAt === 'function'){
-    const innerCanvas = win.document.querySelector('canvas');
-    if(innerCanvas){
-      capCtx.drawImage(innerCanvas, 0, 0, capCanvas.width, capCanvas.height);
-      return;
-    }
-  }
-  if(typeof capCanvas.captureStream === 'function'){
-    // Fallback si la animación usa DOM/SVG en vez de <canvas>
+  if(bitmap){
+    capCtx.drawImage(bitmap, 0, 0, capCanvas.width, capCanvas.height);
+    if(typeof bitmap.close === 'function') bitmap.close();
+  } else {
     capCtx.fillStyle = '#05060a';
     capCtx.fillRect(0, 0, capCanvas.width, capCanvas.height);
   }
@@ -484,7 +517,6 @@ btnExport.addEventListener('click', async () => {
         progBar.style.width = pct + '%';
         statusTxt.textContent = `Frame ${done}/${totalFrames} (${pct}%) · ETA ~${eta}s`;
 
-        // Cede el hilo en cada frame para no bloquear el event loop
         await new Promise(r => setTimeout(r, 0));
       }
 
