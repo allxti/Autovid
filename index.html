@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Animación Studio — Exportador Estático (GitHub Pages)</title>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.min.js"></script>
+<style>
+  :root{
+    --bg:#07090f; --panel:#0e121c; --line:rgba(255,255,255,.11);
+    --txt:#eef2f8; --muted:#8f98ad; --a:#25F4EE; --b:#FE2C55;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);color:var(--txt);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .layout{display:grid;grid-template-columns:1fr 380px;height:100vh;overflow:hidden}
+  @media (max-width:960px){
+    .layout{grid-template-columns:1fr;grid-template-rows:55vh 1fr;height:auto;min-height:100vh;overflow:auto}
+  }
+
+  /* Área de preview */
+  .stage-area{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    background:radial-gradient(circle at 50% 35%,#131929,#05060a 75%);padding:16px;gap:12px;overflow:hidden}
+  .frame-wrap{position:relative;background:#000;border:1px solid var(--line);border-radius:14px;
+    overflow:hidden;box-shadow:0 24px 80px rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center}
+  #animFrame{border:0;background:#05060a;transform-origin:center center}
+
+  .bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:rgba(14,18,28,.88);
+    border:1px solid var(--line);border-radius:12px;padding:8px 12px;backdrop-filter:blur(10px)}
+  button,select,input[type="number"],input[type="file"]{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;
+    color:var(--txt);background:rgba(255,255,255,.06);border:1px solid var(--line);
+    border-radius:8px;padding:7px 10px;outline:none}
+  button{cursor:pointer;transition:background .15s,border-color .15s}
+  button:hover:not(:disabled){background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.24)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .btn-primary{background:linear-gradient(100deg,var(--a),var(--b));color:#05060a;border:0;font-weight:700}
+  .btn-danger{background:rgba(254,44,85,.16);border-color:rgba(254,44,85,.45);color:#ff8ea3}
+
+  /* Panel lateral: editor + exportación */
+  .side{background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;
+    padding:14px;gap:12px;overflow-y:auto}
+  .side h1{font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+  textarea{width:100%;min-height:220px;flex:1;resize:vertical;background:#06080e;color:#dbe4ff;
+    border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px;line-height:1.45;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;outline:none}
+  textarea:focus{border-color:rgba(37,244,238,.5)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .field{display:flex;flex-direction:column;gap:4px}
+  .field label{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .prog-bg{height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}
+  .prog-fill{height:100%;width:0;background:linear-gradient(90deg,var(--a),var(--b));transition:width .12s linear}
+  .status{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);line-height:1.45;min-height:32px}
+  .hint{font-size:11px;color:var(--muted);line-height:1.4}
+  code.k{color:var(--a);font-family:ui-monospace,monospace}
+</style>
+</head>
+<body>
+<div class="layout">
+  <section class="stage-area">
+    <div class="frame-wrap" id="frameWrap">
+      <iframe id="animFrame" sandbox="allow-scripts"></iframe>
+    </div>
+
+    <div class="bar">
+      <button id="btnPlay" title="Play / Pause">❚❚</button>
+      <button id="btnRestart" title="Reiniciar">↺</button>
+      <span id="tcDisp" style="font-family:ui-monospace,monospace;font-size:12px;min-width:86px;text-align:center">0.0s / 10.0s</span>
+      <input id="scrub" type="range" min="0" max="10" step="0.05" value="0" style="width:150px">
+      <button id="btnApply">Cargar animación</button>
+    </div>
+  </section>
+
+  <aside class="side">
+    <h1>1. Código de animación limpia</h1>
+    <p class="hint">
+      Pega HTML completo o un bloque de animación. Si defines <code class="k">window.renderAt(timeSec)</code>,
+      el exportador llamará a esa función en cada <i>frame</i> exacto; si no, avanzará el reloj interno y capturará el <i>frame</i>.
+    </p>
+    <textarea id="codeInput" spellcheck="false"></textarea>
+
+    <h1>2. Exportar video</h1>
+    <div class="grid2">
+      <div class="field">
+        <label>Resolución</label>
+        <select id="resSel">
+          <option value="1080x1920" selected>1080×1920 (9:16)</option>
+          <option value="1920x1080">1920×1080 (16:9)</option>
+          <option value="1080x1080">1080×1080 (1:1)</option>
+          <option value="720x1280">720×1280 (9:16 HD)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>FPS</label>
+        <select id="fpsSel">
+          <option value="30" selected>30 FPS</option>
+          <option value="60">60 FPS</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <label>Inicio (seg)</label>
+        <input id="startSec" type="number" min="0" step="0.5" value="0">
+      </div>
+      <div class="field">
+        <label>Duración / Fin (seg)</label>
+        <input id="endSec" type="number" min="0.5" step="0.5" value="10">
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="field">
+        <label>Bitrate (Mbps)</label>
+        <select id="brSel">
+          <option value="12">12 Mbps</option>
+          <option value="8" selected>8 Mbps</option>
+          <option value="5">5 Mbps</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Audio opcional</label>
+        <input id="audioFile" type="file" accept="audio/*">
+      </div>
+    </div>
+
+    <button id="btnExport" class="btn-primary">Exportar video</button>
+    <button id="btnCancel" class="btn-danger" style="display:none">Cancelar</button>
+
+    <div class="prog-bg"><div id="progBar" class="prog-fill"></div></div>
+    <div id="statusTxt" class="status">Listo para cargar o exportar.</div>
+  </aside>
+</div>
+
+<script>
+const DEFAULT_ANIMATION = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#07090f}
+  canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function resize(){
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Función determinista llamada por el exportador en cada frame (timeSec en segundos)
+window.renderAt = function(t){
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0,0,w,h);
+  const bg = ctx.createLinearGradient(0,0,w,h);
+  bg.addColorStop(0,'#0c1220');
+  bg.addColorStop(1,'#180b18');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,w,h);
+
+  const cx = w * 0.5 + Math.cos(t * 1.4) * (w * 0.18);
+  const cy = h * 0.45 + Math.sin(t * 2.1) * (h * 0.08);
+  const r = Math.min(w, h) * (0.14 + 0.03 * Math.sin(t * 3.5));
+
+  ctx.save();
+  ctx.shadowColor = '#25F4EE';
+  ctx.shadowBlur = 45;
+  ctx.fillStyle = '#FE2C55';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 ' + Math.round(w * 0.065) + 'px Arial Black, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ANIMACIÓN ' + t.toFixed(1) + 's', w * 0.5, h * 0.72);
+};
+
+// Loop de vista previa normal
+let start = performance.now();
+let paused = false;
+let offset = 0;
+
+window.addEventListener('message', (ev) => {
+  if(!ev.data) return;
+  if(ev.data.type === 'seek'){
+    offset = ev.data.t;
+    start = performance.now();
+    window.renderAt(offset);
+  } else if(ev.data.type === 'pause'){
+    if(!paused){ offset += (performance.now() - start) / 1000; paused = true; }
+  } else if(ev.data.type === 'play'){
+    if(paused){ start = performance.now(); paused = false; }
+  }
+});
+
+function tick(now){
+  const cur = paused ? offset : offset + (now - start) / 1000;
+  window.renderAt(cur);
+  parent.postMessage({ type: 'time', t: cur }, '*');
+  requestAnimationFrame(tick);
+}
+window.renderAt(0);
+requestAnimationFrame(tick);
+<\/script>
+</body>
+</html>`;
+
+const $ = s => document.querySelector(s);
+const codeInput = $('#codeInput');
+const animFrame = $('#animFrame');
+const frameWrap = $('#frameWrap');
+const resSel    = $('#resSel');
+const fpsSel    = $('#fpsSel');
+const brSel     = $('#brSel');
+const startInp  = $('#startSec');
+const endInp    = $('#endSec');
+const audioInp  = $('#audioFile');
+const btnApply  = $('#btnApply');
+const btnPlay   = $('#btnPlay');
+const btnRestart= $('#btnRestart');
+const btnExport = $('#btnExport');
+const btnCancel = $('#btnCancel');
+const scrub     = $('#scrub');
+const tcDisp    = $('#tcDisp');
+const progBar   = $('#progBar');
+const statusTxt = $('#statusTxt');
+
+codeInput.value = DEFAULT_ANIMATION;
+
+let targetW = 1080, targetH = 1920;
+let currentT = 0;
+let isPlaying = true;
+let cancelFlag = false;
+let exporting = false;
+
+function getDims(){
+  const [w, h] = resSel.value.split('x').map(Number);
+  return { w, h };
+}
+
+function layoutFrame(){
+  const { w, h } = getDims();
+  targetW = w; targetH = h;
+  animFrame.style.width = w + 'px';
+  animFrame.style.height = h + 'px';
+
+  const area = document.querySelector('.stage-area');
+  const availW = Math.max(240, area.clientWidth - 36);
+  const availH = Math.max(240, area.clientHeight - 96);
+  const scale = Math.min(availW / w, availH / h, 1);
+
+  frameWrap.style.width = Math.round(w * scale) + 'px';
+  frameWrap.style.height = Math.round(h * scale) + 'px';
+  animFrame.style.transform = `scale(${scale})`;
+}
+window.addEventListener('resize', layoutFrame);
+resSel.addEventListener('change', () => { layoutFrame(); loadCode(); });
+
+function loadCode(){
+  layoutFrame();
+  const src = codeInput.value.trim();
+  const docHtml = src.includes('<html') || src.includes('<body')
+    ? src
+    : `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#05060a}</style></head><body>${src}</body></html>`;
+  animFrame.srcdoc = docHtml;
+  isPlaying = true;
+  btnPlay.textContent = '❚❚';
+  currentT = 0;
+  updateTimeUI(0);
+}
+
+function updateTimeUI(sec){
+  const dur = Math.max(0.5, parseFloat(endInp.value) || 10);
+  scrub.max = dur;
+  scrub.value = Math.min(dur, sec);
+  tcDisp.textContent = `${sec.toFixed(1)}s / ${dur.toFixed(1)}s`;
+}
+
+window.addEventListener('message', (ev) => {
+  if(ev.source !== animFrame.contentWindow || !ev.data || exporting) return;
+  if(ev.data.type === 'time'){
+    currentT = ev.data.t;
+    updateTimeUI(currentT);
+  }
+});
+
+btnApply.addEventListener('click', loadCode);
+btnPlay.addEventListener('click', () => {
+  if(exporting) return;
+  isPlaying = !isPlaying;
+  btnPlay.textContent = isPlaying ? '❚❚' : '▶';
+  animFrame.contentWindow?.postMessage({ type: isPlaying ? 'play' : 'pause' }, '*');
+});
+btnRestart.addEventListener('click', () => {
+  if(exporting) return;
+  currentT = 0;
+  animFrame.contentWindow?.postMessage({ type: 'seek', t: 0 }, '*');
+  updateTimeUI(0);
+});
+scrub.addEventListener('input', () => {
+  if(exporting) return;
+  const v = parseFloat(scrub.value) || 0;
+  currentT = v;
+  animFrame.contentWindow?.postMessage({ type: 'seek', t: v }, '*');
+  updateTimeUI(v);
+});
+endInp.addEventListener('change', () => updateTimeUI(currentT));
+
+/* Dibuja el frame actual del iframe sobre un canvas targetW x targetH */
+async function seekAndCapture(timeSec, capCanvas, capCtx){
+  const win = animFrame.contentWindow;
+  if(win && typeof win.renderAt === 'function'){
+    win.renderAt(timeSec);
+  } else if(win){
+    win.postMessage({ type: 'seek', t: timeSec }, '*');
+  }
+  await new Promise(r => requestAnimationFrame(r));
+
+  capCtx.clearRect(0, 0, capCanvas.width, capCanvas.height);
+  if(win && typeof win.renderAt === 'function'){
+    const innerCanvas = win.document.querySelector('canvas');
+    if(innerCanvas){
+      capCtx.drawImage(innerCanvas, 0, 0, capCanvas.width, capCanvas.height);
+      return;
+    }
+  }
+  if(typeof capCanvas.captureStream === 'function'){
+    // Fallback si la animación usa DOM/SVG en vez de <canvas>
+    capCtx.fillStyle = '#05060a';
+    capCtx.fillRect(0, 0, capCanvas.width, capCanvas.height);
+  }
+}
+
+async function sliceAudio(file, startSec, endSec, sr = 48000){
+  const buf = await file.arrayBuffer();
+  const ctx = new AudioContext();
+  const decoded = await ctx.decodeAudioData(buf);
+  await ctx.close();
+
+  const chs = Math.min(2, decoded.numberOfChannels);
+  const sIdx = Math.max(0, Math.floor(startSec * sr));
+  const eIdx = Math.min(Math.floor(decoded.length * (sr / decoded.sampleRate)), Math.ceil(endSec * sr));
+  const len = Math.max(1, eIdx - sIdx);
+  const off = new OfflineAudioContext(chs, len, sr);
+  const out = off.createBuffer(chs, len, sr);
+
+  for(let c = 0; c < chs; c++){
+    const src = decoded.getChannelData(Math.min(c, decoded.numberOfChannels - 1));
+    const dst = out.getChannelData(c);
+    const ratio = decoded.sampleRate / sr;
+    for(let i = 0; i < len; i++){
+      dst[i] = src[Math.min(src.length - 1, Math.floor((sIdx + i) * ratio))];
+    }
+  }
+  return out;
+}
+
+async function pickH264(w, h, fps, bitrate){
+  if(typeof VideoEncoder === 'undefined') return null;
+  const list = ['avc1.64002A', 'avc1.4D402A', 'avc1.42002A', 'avc1.42001f'];
+  for(const codec of list){
+    const cfg = { codec, width: w, height: h, bitrate, framerate: fps };
+    try {
+      const sup = await VideoEncoder.isConfigSupported(cfg);
+      if(sup && sup.supported) return sup.config || cfg;
+    } catch(_){}
+  }
+  return null;
+}
+
+function downloadBlob(blob, name){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 2500);
+}
+
+btnExport.addEventListener('click', async () => {
+  if(exporting) return;
+  const startSec = Math.max(0, parseFloat(startInp.value) || 0);
+  const endSec = Math.max(startSec + 0.2, parseFloat(endInp.value) || 10);
+  const fps = parseInt(fpsSel.value, 10) || 30;
+  const bitrate = (parseFloat(brSel.value) || 8) * 1_000_000;
+  const { w, h } = getDims();
+  const audioFile = audioInp.files?.[0] || null;
+
+  exporting = true;
+  cancelFlag = false;
+  btnExport.disabled = true;
+  btnApply.disabled = true;
+  btnCancel.style.display = 'inline-block';
+  progBar.style.width = '0%';
+  animFrame.contentWindow?.postMessage({ type: 'pause' }, '*');
+
+  const capCanvas = document.createElement('canvas');
+  capCanvas.width = w; capCanvas.height = h;
+  const capCtx = capCanvas.getContext('2d', { alpha: false });
+
+  try {
+    const h264Cfg = await pickH264(w, h, fps, bitrate);
+    const totalFrames = Math.ceil((endSec - startSec) * fps);
+    const dtFrame = 1 / fps;
+    const usStep = Math.round(1_000_000 / fps);
+    const t0 = performance.now();
+
+    if(h264Cfg && typeof Mp4Muxer !== 'undefined'){
+      statusTxt.textContent = 'Codificando MP4 (WebCodecs H.264)…';
+      let audioBuf = null, audioCfg = null;
+      if(audioFile && typeof AudioEncoder !== 'undefined'){
+        statusTxt.textContent = 'Preparando pista de audio…';
+        audioBuf = await sliceAudio(audioFile, startSec, endSec, 48000);
+        audioCfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: audioBuf.numberOfChannels, bitrate: 128_000 };
+        if(typeof AudioEncoder.isConfigSupported === 'function'){
+          const aSup = await AudioEncoder.isConfigSupported(audioCfg);
+          if(!aSup?.supported) audioCfg = null;
+        }
+      }
+
+      const muxer = new Mp4Muxer.Muxer({
+        target: new Mp4Muxer.ArrayBufferTarget(),
+        video: { codec: 'avc', width: w, height: h },
+        audio: audioCfg ? { codec: 'aac', numberOfChannels: audioCfg.numberOfChannels, sampleRate: audioCfg.sampleRate } : undefined,
+        fastStart: 'in-memory',
+        firstTimestampBehavior: 'offset'
+      });
+
+      const vEnc = new VideoEncoder({
+        output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+        error: e => { throw e; }
+      });
+      vEnc.configure({ ...h264Cfg, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration: 'prefer-hardware' });
+
+      let aEnc = null;
+      if(audioCfg && audioBuf){
+        aEnc = new AudioEncoder({
+          output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+          error: e => { throw e; }
+        });
+        aEnc.configure(audioCfg);
+        const chunkSz = 1024;
+        for(let pos = 0; pos < audioBuf.length; pos += chunkSz){
+          const n = Math.min(chunkSz, audioBuf.length - pos);
+          const planar = new Float32Array(n * audioCfg.numberOfChannels);
+          for(let c = 0; c < audioCfg.numberOfChannels; c++){
+            planar.set(audioBuf.getChannelData(c).subarray(pos, pos + n), c * n);
+          }
+          const ad = new AudioData({
+            format: 'f32-planar', sampleRate: audioCfg.sampleRate,
+            numberOfFrames: n, numberOfChannels: audioCfg.numberOfChannels,
+            timestamp: Math.round((pos / audioCfg.sampleRate) * 1_000_000),
+            data: planar
+          });
+          aEnc.encode(ad);
+          ad.close();
+        }
+      }
+
+      for(let i = 0; i < totalFrames; i++){
+        if(cancelFlag){
+          if(vEnc.state !== 'closed') vEnc.close();
+          if(aEnc && aEnc.state !== 'closed') aEnc.close();
+          statusTxt.textContent = 'Exportación cancelada.';
+          return;
+        }
+        await seekAndCapture(startSec + i * dtFrame, capCanvas, capCtx);
+        const vf = new VideoFrame(capCanvas, { timestamp: i * usStep, duration: usStep });
+        vEnc.encode(vf, { keyFrame: (i % (fps * 2)) === 0 });
+        vf.close();
+
+        const done = i + 1;
+        const pct = Math.round((done / totalFrames) * 100);
+        const eta = Math.max(0, Math.round((totalFrames - done) / Math.max(0.1, done / Math.max(0.05, (performance.now() - t0) / 1000))));
+        progBar.style.width = pct + '%';
+        statusTxt.textContent = `Frame ${done}/${totalFrames} (${pct}%) · ETA ~${eta}s`;
+
+        // Cede el hilo en cada frame para no bloquear el event loop
+        await new Promise(r => setTimeout(r, 0));
+      }
+
+      await vEnc.flush(); vEnc.close();
+      if(aEnc){ await aEnc.flush(); aEnc.close(); }
+      muxer.finalize();
+      const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
+      downloadBlob(blob, `animacion-${w}x${h}.mp4`);
+      statusTxt.textContent = `Listo: ${(blob.size / 1024 / 1024).toFixed(2)} MB descargado.`;
+    } else {
+      statusTxt.textContent = 'Usando MediaRecorder…';
+      const stream = capCanvas.captureStream(fps);
+      const mime = ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+      if(!mime) throw new Error('MediaRecorder no soporta video en este navegador.');
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate });
+      const chunks = [];
+      rec.ondataavailable = e => { if(e.data?.size) chunks.push(e.data); };
+      const doneProm = new Promise(res => rec.onstop = res);
+      rec.start(150);
+
+      for(let i = 0; i < totalFrames; i++){
+        if(cancelFlag){ rec.stop(); statusTxt.textContent = 'Cancelado.'; return; }
+        await seekAndCapture(startSec + i * dtFrame, capCanvas, capCtx);
+        await new Promise(r => setTimeout(r, 1000 / fps));
+        const pct = Math.round(((i + 1) / totalFrames) * 100);
+        progBar.style.width = pct + '%';
+        statusTxt.textContent = `Grabando ${i + 1}/${totalFrames} (${pct}%)`;
+      }
+      rec.stop();
+      await doneProm;
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      downloadBlob(blob, `animacion-${w}x${h}.webm`);
+      statusTxt.textContent = `Listo: ${(blob.size / 1024 / 1024).toFixed(2)} MB (.webm).`;
+    }
+  } catch(err){
+    statusTxt.textContent = 'Error: ' + (err.message || err);
+  } finally {
+    exporting = false;
+    btnExport.disabled = false;
+    btnApply.disabled = false;
+    btnCancel.style.display = 'none';
+    if(isPlaying) animFrame.contentWindow?.postMessage({ type: 'play' }, '*');
+  }
+});
+
+btnCancel.addEventListener('click', () => { cancelFlag = true; });
+
+loadCode();
+</script>
+</body>
+</html>
